@@ -24,3 +24,7 @@ misra-c2012-12.2:*/gpio.h # Suppress 12.2 for any file named gpio.h
 # FIXME-SP: opendbc 34ac23f58 added ignition_can_reset for its test library only, so panda flags 8.7.
 # commaai/panda master pins an opendbc older than that commit. Remove on the upstream sync where it pins one that has it.
 misra-c2012-8.7:*/ignition.h
+
+# PANDA_ESCC_CANFD_INTERCEPTOR build replaces the safety_rx_hook()/safety_fwd_hook() calls in
+# can_rx() with board/safety/escc_canfd.h, so these opendbc functions have no caller in that build.
+misra-c2012-8.7:*/opendbc/safety/safety.h

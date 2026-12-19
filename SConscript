@@ -167,5 +167,8 @@ build_project("panda_h7", base_project_h7, "./board/main.c", [])
 # body fw
 build_project("body_h7", base_project_h7, "./board/body/main.c", ["-DPANDA_BODY"])
 
+# standalone ESCC CAN-FD interceptor fw (see board/safety/escc_canfd.h)
+build_project("panda_h7_escc_canfd", base_project_h7, "./board/main.c", ["-DPANDA_ESCC_CANFD_INTERCEPTOR"])
+
 # test files
 SConscript('tests/libpanda/SConscript')

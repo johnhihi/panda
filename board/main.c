@@ -16,6 +16,10 @@
 
 #include "board/drivers/can_common.h"
 
+#ifdef PANDA_ESCC_CANFD_INTERCEPTOR
+#include "board/safety/escc_canfd.h"
+#endif
+
 #include "board/drivers/fdcan.h"
 
 #include "board/sys/power_saving.h"
@@ -52,7 +56,13 @@ void set_safety_mode(uint16_t mode, uint16_t param) {
       can_silent = true;
       break;
     case SAFETY_NOOUTPUT:
+      #ifdef PANDA_ESCC_CANFD_INTERCEPTOR
+      // the interceptor forwards everything itself, so it needs the harness relay
+      // split open; SILENT (fault_safe_state) still releases it back to passthrough
+      set_intercept_relay(true, false);
+      #else
       set_intercept_relay(false, false);
+      #endif
       current_board->set_can_mode(CAN_MODE_NORMAL);
       can_silent = false;
       break;
@@ -165,8 +175,13 @@ static void tick_handler(void) {
       if (timer_check(&tick_timer_check, &tick_dt)) {
         fault_occurred_value(FAULT_TIMER, tick_dt);
       }
+      #ifdef PANDA_ESCC_CANFD_INTERCEPTOR
+      // green LED: harness relay split open and the interceptor is forwarding
+      led_set(LED_GREEN, harness.relay_driven);
+      #else
       // set green LED to be controls allowed
       led_set(LED_GREEN, safety.controls_allowed);
+      #endif
 
       // turn off the blue LED, turned on by CAN
       // unless we are in power saving mode
@@ -196,6 +211,9 @@ static void tick_handler(void) {
       safety_heartbeat_check();
       mpu_safety_close();
 
+      // the interceptor never has a host, so a missing heartbeat must not drop it to
+      // SILENT or power save (which would stop forwarding to and from the radar)
+      #ifndef PANDA_ESCC_CANFD_INTERCEPTOR
       if (!heartbeat_disabled) {
         // if the heartbeat has been gone for a while, go to SILENT safety mode and enter power save
         if (heartbeat_counter >= (started ? HEARTBEAT_IGNITION_CNT_ON : HEARTBEAT_IGNITION_CNT_OFF)) {
@@ -234,6 +252,7 @@ static void tick_handler(void) {
           fan_set_power(current_board->read_som_gpio() ? 30U : 0U);
         }
       }
+      #endif
 
       // check registers
       check_registers();
@@ -317,8 +336,16 @@ int main(void) {
 
   mpu_init();
 
+  #ifdef PANDA_ESCC_CANFD_INTERCEPTOR
+  // standalone, never gets a host command: start transmitting with the relay split open.
+  // harness_init() already detected the orientation, so apply it now -- otherwise bus 0/2
+  // would be swapped on a flipped harness until the first tick_handler() run
+  can_set_orientation(harness.status == HARNESS_STATUS_FLIPPED);
+  set_safety_mode(SAFETY_NOOUTPUT, 0U);
+  #else
   // init to SILENT and can silent
   set_safety_mode(SAFETY_SILENT, 0U);
+  #endif
 
   // enable CAN TXs
   enable_can_transceivers(true);

@@ -125,6 +125,7 @@ void process_can(uint8_t can_number) {
 
           FDCANx->TXBAR = (1UL << tx_index);
 
+          #ifndef PANDA_ESCC_CANFD_INTERCEPTOR
           // Send back to USB
           CANPacket_t to_push;
 
@@ -139,6 +140,7 @@ void process_can(uint8_t can_number) {
           can_set_checksum(&to_push);
 
           rx_buffer_overflow += can_push(&can_rx_q, &to_push) ? 0U : 1U;
+          #endif
         } else {
           can_health[can_number].total_tx_checksum_error_cnt += 1U;
         }
@@ -197,6 +199,9 @@ static void can_rx(uint8_t can_number) {
     can_set_checksum(&to_push);
 
     // forwarding
+    #ifdef PANDA_ESCC_CANFD_INTERCEPTOR
+    escc_canfd_process(&to_push, bus_number);
+    #else
     mpu_safety_open();
     int bus_fwd_num = safety_fwd_hook(bus_number, to_push.addr);
     safety_rx_invalid += safety_rx_hook(&to_push) ? 0U : 1U;
@@ -217,6 +222,7 @@ static void can_rx(uint8_t can_number) {
       can_send(&to_send, bus_fwd_num, true);
       can_health[can_number].total_fwd_cnt += 1U;
     }
+    #endif
 
     #ifdef PANDA_BODY
     body_can_rx(&to_push);
@@ -225,7 +231,11 @@ static void can_rx(uint8_t can_number) {
     ignition_can_hook(&to_push);
 
     led_set(LED_BLUE, true);
+    #ifndef PANDA_ESCC_CANFD_INTERCEPTOR
+    // the interceptor has no host to drain can_rx_q; once full, every push would print
+    // "can_push failed!" from this ISR (same for the TX echo in process_can())
     rx_buffer_overflow += can_push(&can_rx_q, &to_push) ? 0U : 1U;
+    #endif
 
     // Enable CAN FD and BRS if CAN FD message was received
     if (!(bus_config[can_number].canfd_enabled) && (canfd_frame)) {
