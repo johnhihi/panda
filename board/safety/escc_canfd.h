@@ -29,6 +29,11 @@
 //   - nothing is transmitted unless the relay is actually driven: with the buses wired
 //     together, relaying would put a duplicate of every frame on the same bus
 //
+// Updates go over CAN, since the device has no USB access once installed: requests on
+// ESCC_FLASH_REQ_ADDR (board/escc_canfd_flash_defs.h) from the car side are answered here
+// and never forwarded; "enter flasher" reboots into the bootstub's CAN flasher
+// (board/flasher.h), refused while openpilot's SCC_CONTROL is being relayed.
+//
 // NOT YET VALIDATED ON REAL HARDWARE. Green LED on = relay split open and forwarding.
 // Bus numbers are logical (board/main.c applies the harness orientation), so bus 0 is
 // always the harness "TO CAR" side -- the harness must put the radar's E-CAN pair on
@@ -48,6 +53,58 @@
 // openpilot only fingerprints for ~1 s right after ignition, so the beacon must be
 // frequent enough to land in that window. Sent on ADRV_0x160 arrival (50 Hz), at most this often.
 #define ESCC_CANFD_BEACON_INTERVAL_US 20000U
+
+// set from the CAN ISR, acted on by tick_handler() in board/main.c once the reply is out
+static volatile bool escc_canfd_enter_flasher = false;
+
+static void escc_canfd_flash_respond(const uint8_t *dat, uint8_t len) {
+  CANPacket_t pkt = {0};
+  pkt.addr = ESCC_FLASH_RESP_ADDR;
+  pkt.data_len_code = 8U;  // ISO-TP single frame, padded to 8 bytes
+  pkt.data[0] = len;
+  for (uint8_t i = 0U; i < len; i++) {
+    pkt.data[1U + i] = dat[i];
+  }
+  can_set_checksum(&pkt);
+  can_send(&pkt, ESCC_CANFD_CAR_BUS, true);
+}
+
+// single frame control request: [len 6, control, request, param1 LE16, param2 LE16]
+static void escc_canfd_flash_request(const CANPacket_t *to_push, bool op_controlling) {
+  if ((to_push->data_len_code == 8U) && (to_push->data[0] == 6U) && (to_push->data[1] == ESCC_FLASH_REQ_CONTROL)) {
+    uint8_t request = to_push->data[2];
+    uint16_t param1 = (uint16_t)to_push->data[3] | ((uint16_t)to_push->data[4] << 8);
+
+    if (request == 0xd6U) {
+      // the 6 characters after the first '-' of GITVERSION ("<builder>-<git hash>-<build type>")
+      static const char version[] = GITVERSION;
+      uint8_t resp[7] = {ESCC_FLASH_REQ_CONTROL, 0U, 0U, 0U, 0U, 0U, 0U};
+      uint32_t start = 0U;
+      while ((version[start] != '\0') && (version[start] != '-')) {
+        start++;
+      }
+      if (version[start] == '-') {
+        start++;
+      }
+      for (uint32_t i = 0U; (i < 6U) && (version[start + i] != '\0'); i++) {
+        resp[1U + i] = (uint8_t)version[start + i];
+      }
+      escc_canfd_flash_respond(resp, 7U);
+    } else if ((request == 0xd1U) && (param1 == 1U)) {
+      if (op_controlling) {
+        const uint8_t refused[2] = {ESCC_FLASH_RESP_REFUSED, request};
+        escc_canfd_flash_respond(refused, 2U);
+      } else {
+        const uint8_t ok[1] = {ESCC_FLASH_REQ_CONTROL};
+        escc_canfd_flash_respond(ok, 1U);
+        escc_canfd_enter_flasher = true;
+      }
+    } else {
+      const uint8_t refused[2] = {ESCC_FLASH_RESP_REFUSED, request};
+      escc_canfd_flash_respond(refused, 2U);
+    }
+  }
+}
 
 static void escc_canfd_relay(const CANPacket_t *to_push, uint8_t dest_bus) {
   CANPacket_t to_send = *to_push;
@@ -74,11 +131,13 @@ static void escc_canfd_send_beacon(void) {
 }
 
 static void escc_canfd_process(const CANPacket_t *to_push, uint8_t bus_number) {
-  // with the relay in passthrough the buses are already joined in hardware: stay quiet
-  if (harness.relay_driven) {
-    static uint32_t last_seen_sunnypilot = 0U;
-    static bool block = false;
+  static bool block = false;
 
+  if ((bus_number == ESCC_CANFD_CAR_BUS) && (to_push->addr == ESCC_FLASH_REQ_ADDR)) {
+    // answered even in passthrough, so a device with an undetected harness can still be updated
+    escc_canfd_flash_request(to_push, block);
+  } else if (harness.relay_driven) {
+    static uint32_t last_seen_sunnypilot = 0U;
     uint32_t ts = microsecond_timer_get();
     if (block && (get_ts_elapsed(ts, last_seen_sunnypilot) > ESCC_CANFD_LIVENESS_TIMEOUT_US)) {
       // re-checked on every frame regardless of bus, so a silent car bus still fails open
@@ -110,5 +169,7 @@ static void escc_canfd_process(const CANPacket_t *to_push, uint8_t bus_number) {
     } else {
       // any other bus on this device is unused/unexpected -- do nothing
     }
+  } else {
+    // relay in passthrough: the buses are already joined in hardware, stay quiet
   }
 }

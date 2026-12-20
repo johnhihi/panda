@@ -17,6 +17,7 @@
 #include "board/drivers/can_common.h"
 
 #ifdef PANDA_ESCC_CANFD_INTERCEPTOR
+#include "board/escc_canfd_flash_defs.h"
 #include "board/safety/escc_canfd.h"
 #endif
 
@@ -141,6 +142,19 @@ static void tick_handler(void) {
 
     // siren
     current_board->set_siren((loop_counter & 1U) && (siren_enabled || (siren_countdown > 0U)));
+
+    #ifdef PANDA_ESCC_CANFD_INTERCEPTOR
+    // wait one full tick (125-250ms) so the acknowledgement leaves the CAN controller,
+    // then reboot into the bootstub's CAN flasher (the relay drops back to passthrough)
+    static uint8_t escc_flasher_ticks = 0U;
+    if (escc_canfd_enter_flasher) {
+      escc_flasher_ticks++;
+      if (escc_flasher_ticks >= 2U) {
+        enter_bootloader_mode = ENTER_SOFTLOADER_MAGIC;
+        NVIC_SystemReset();
+      }
+    }
+    #endif
 
     // tick drivers at 8Hz
     fan_tick();
