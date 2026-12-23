@@ -147,6 +147,9 @@ static void tick_handler(void) {
     harness_tick();
     simple_watchdog_kick();
     sound_tick();
+    #ifdef PANDA_ESCC_CANFD_INTERCEPTOR
+    escc_canfd_tick();
+    #endif
 
     if (relay_malfunction_prev != safety.relay_malfunction) {
       if (safety.relay_malfunction) {
